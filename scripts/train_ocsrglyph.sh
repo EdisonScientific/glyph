@@ -99,6 +99,10 @@ STEREO_REPEAT="${STEREO_REPEAT:-2}"
 # huggingface-cli step. Override with a local CSV path if you have one.
 ADJACENT_RING_CSV="${ADJACENT_RING_CSV:-hub:adjacent_ring}"
 ADJACENT_RING_REPEAT="${ADJACENT_RING_REPEAT:-2}"
+# Optional extra real-image source (SMILES,file_path CSV); unset in the published recipe.
+REALIMG_CSV="${REALIMG_CSV:-}"
+REALIMG_IMAGE_ROOT="${REALIMG_IMAGE_ROOT:-$(dirname "${REALIMG_CSV:-.}")}"
+REALIMG_REPEAT="${REALIMG_REPEAT:-1}"
 
 mkdir -p "$OUTPUT_DIR"
 
@@ -143,6 +147,9 @@ cmd=(
   --run_name "$RUN_NAME"
   --git_commit "$GIT_COMMIT"
 )
+if [[ -n "$REALIMG_CSV" ]]; then
+  cmd+=(--realimg_csv "$REALIMG_CSV" --realimg_image_root "$REALIMG_IMAGE_ROOT" --realimg_repeat "$REALIMG_REPEAT")
+fi
 
 if [[ "${WANDB_MODE:-}" == "offline" || "${WANDB_MODE:-}" == "disabled" ]]; then
   # Network-free logging: the OCSR trainer needs no WANDB_API_KEY in this mode.
