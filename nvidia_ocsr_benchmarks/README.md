@@ -7,21 +7,24 @@ here; the rest of the repo is unchanged.
 
 | file | purpose |
 |---|---|
-| `upstream/` | NVIDIA's builders, scorer, row selections and README, copied unmodified (2026-10-16) |
-| `build.py` | rebuilds R1-R3 and checks them against NVIDIA's files and row selections |
-| `eval_ocsrglyph.py` | runs an OCSRGlyph checkpoint on R1-R3, scored with `upstream/score.py` |
-| `holdout.py` | the R3 / WildMol-10k hold-out sets shared by the two dataset builders below |
-| `decontaminate.py` | copies OCSRGlyph's four training CSVs without R3's molecules |
-| `prepare_molparser_train.py` | writes MolParser images as an extra OCSRGlyph training source, R3 held out |
-| `cluster/` | powerline Slurm jobs: data prep, training runs, evaluation |
+| `config.toml` | every path, dataset revision, checksum, variant and the training recipe |
+| `build_benchmarks.py` | rebuilds R1-R3 with NVIDIA's scripts and checks them against NVIDIA's files and row selections |
+| `prepare_data.py` | all training-data changes: R3-free copies of the four sources, and the MolParser source of each variant |
+| `train.py` | launches the published recipe for a variant |
+| `eval.py` | scores a checkpoint on R1-R3 (NVIDIA's scorer) and USPTO-5719 (the repo's evaluator) |
+| `cluster/` | powerline Slurm wrappers around the scripts above |
+| `nvidia/` | NVIDIA's builders, scorer, row selections and README, copied unmodified (2026-10-16) |
 
-Nothing under `data/` is committed; R3 and the MolParser sources are CC-BY-NC-SA-4.0.
+Paths in `config.toml` resolve under `$GLYPH_DATA_ROOT`. Nothing under it is committed; R3 and the MolParser
+sources are CC-BY-NC-SA-4.0. `build_benchmarks.py` and `prepare_data.py` pin RDKit 2025.09.1 (NVIDIA's
+version) through their inline script metadata; `train.py` and `eval.py` use the repo environment.
 
 ## Rebuild and score
 
-    uv run nvidia_ocsr_benchmarks/build.py                                  # R1-R3 into data/
-    uv run --extra ocsr python nvidia_ocsr_benchmarks/eval_ocsrglyph.py     # released weights
-    uv run --extra ocsr python nvidia_ocsr_benchmarks/eval_ocsrglyph.py --checkpoint step100000.pth --name mine
+    export GLYPH_DATA_ROOT=/path/to/data
+    uv run nvidia_ocsr_benchmarks/build_benchmarks.py
+    uv run --extra ocsr python nvidia_ocsr_benchmarks/eval.py --variant released
+    uv run --extra ocsr python nvidia_ocsr_benchmarks/eval.py --variant sft_real --checkpoint step100000.pth
 
 The released OCSRGlyph reproduces NVIDIA's numbers:
 
@@ -38,7 +41,7 @@ encoding). Padding R3 images to square instead of stretching them lowered R3 exa
 
 OCSRGlyph's published recipe trains on PubChem-1M, USPTO-680K, Stereo-200K and `adjacent_ring`, and uses no
 MolParser-7M data. Each run below keeps the recipe fixed (100k steps, effective batch 256, 8 GPUs) and adds one
-MolParser source through the trainer's `--realimg_csv` option:
+MolParser source (`prepare_data.py --variants ...`, then `train.py --variant ...`):
 
 | run | extra MolParser source | held out |
 |---|---|---|
@@ -55,8 +58,8 @@ MolParser rows are kept when they are plain molecules: the extended SMILES is cu
 dropped. Labels are RDKit canonical isomeric SMILES.
 
 **Overlap with R3.** A training row overlaps R3 when its molecule matches an R3 molecule (canonical SMILES,
-stereo ignored) or its image is byte-identical to an R3 image. `decontaminate.py` and
-`prepare_molparser_train.py` remove every such row, so no run sees an R3 molecule in any drawing.
+stereo ignored) or its image is byte-identical to an R3 image. `prepare_data.py` removes
+every such row, so no run sees an R3 molecule in any drawing.
 
 ## Results
 
@@ -80,7 +83,7 @@ From a checkout of this branch:
     bash nvidia_ocsr_benchmarks/cluster/submit.sh                      # all four runs
     bash nvidia_ocsr_benchmarks/cluster/submit.sh control sft_real     # a subset
 
-This submits data prep (finished steps are skipped), then one training run per node with an eval job after
-each; `full` also waits on `prep_full.sbatch`, which downloads `pretrain_synthetic_7M` (~122 GB). Outputs land
+This submits one prep job for the given variants (finished stages are skipped; `full` downloads the ~122 GB
+`pretrain_synthetic_7M`), then one training run per node with an eval job after each. Outputs land
 under `$GLYPH_DATA_ROOT` (default `/data/abou/glyph/ocsr-r3`): checkpoints in
 `checkpoints/ocsr/ocsrglyph-r3clean-<run>/`, scores in `eval_out/ocsrglyph-r3clean-<run>/`, logs in `logs/`.

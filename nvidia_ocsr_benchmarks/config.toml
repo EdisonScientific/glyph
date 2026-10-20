@@ -1,0 +1,85 @@
+# Relative paths resolve under $GLYPH_DATA_ROOT
+
+# NVIDIA's R1-R3 benchmarks
+[benchmarks]
+dir = "nvidia_bench"
+kermt_url = "https://raw.githubusercontent.com/NVIDIA-BioNeMo/KERMT/main/tests/data/pretrain/train.csv"
+kermt_md5 = "9efea4e3b78ca55d9a3458148520e026"
+# NVIDIA's shipped R1 (2026-10-16): sha256 of benchmark.jsonl and of the decoded image pixels
+# (Cairo's PNG encoding differs across platforms, the pixels do not)
+r1_jsonl_sha256 = "417c2dbf8352bc25027b98d9ae259b7263a4baa710999bf4bcadcc45e3a2ad1c"
+r1_pixels_sha256 = "226401845ba756bcfd0991b83053d6a1854b39e17c218ee8e3b154aed5121d37"
+
+[molparser]
+repo = "UniParser/MolParser-7M"
+revision = "f37e164f179c7cd8470fc879422c29af2c47874c"
+wildmol_file = "test_simple_10k/train-00000-of-00001.parquet"
+max_smiles_chars = 254  # 256-token decoder minus <sos>/<eos>
+out_dir = "datasets/ocsr/molparser_{variant}"
+
+# OCSRGlyph's four training sources; `hub_file` is fetched from glyph_datasets
+[glyph_datasets]
+repo = "EdisonScientific/glyph-datasets"
+revision = "86f8e17d75699d8ed0799eb6d100ceba3faac56e"
+
+[sources]
+pubchem_1m = { csv = "datasets/ocsr/pubchem_1m/pubchem_1m.csv" }
+uspto_680k = { csv = "datasets/ocsr/uspto_680k/train.csv" }
+stereo_200k_white = { csv = "datasets/ocsr/stereo_200k_white/train.csv" }
+adjacent_ring = { hub_file = "ocsr/adjacent_ring.csv" }
+
+# Copies of the sources without R3's molecules, which every training run reads
+[decontaminated]
+out_dir = "datasets/ocsr/r3_clean"
+
+# Each variant adds MolParser splits ({split = times each kept row is written}) with a hold-out set
+# ("r3" or all of "wildmol"). In `full` the real splits are written 3 times so each real image is seen
+# about as often as in sft_real_wildmol despite the synthetic rows.
+[variants.control]
+splits = {}
+[variants.sft_real]
+splits = { sft_real = 1 }
+holdout = "wildmol"
+[variants.sft_real_wildmol]
+splits = { sft_real = 1, test_simple_10k = 1 }
+holdout = "r3"
+[variants.full]
+splits = { sft_real = 3, test_simple_10k = 3, valid = 3, pretrain_synthetic_7M = 1 }
+holdout = "r3"
+
+# The published OCSRGlyph recipe (scripts/train_ocsrglyph.sh, configs/ocsr/ocsrglyph-stereo-enriched.yaml)
+# on one 8-GPU node, reading the decontaminated sources
+[train]
+run_prefix = "ocsrglyph-r3clean"
+checkpoint_dir = "checkpoints/ocsr"
+nproc_per_node = 8
+
+[train.args]
+encoder_name = "swin_base_patch4_window12_384"
+input_size = 384
+backbone_pretrained = true
+batch_size = 32
+max_steps = 100000
+num_workers = 8
+encoder_lr = "4e-4"
+decoder_lr = "4e-4"
+label_smoothing = 0.1
+cosine_lr = true
+bf16_amp = true
+pubchem_csv = "datasets/ocsr/r3_clean/pubchem_1m.csv"
+uspto_csv = "datasets/ocsr/r3_clean/uspto_680k.csv"
+uspto_image_root = "datasets/ocsr/uspto_680k/images"
+uspto_path_strip_prefix = "uspto_mol/"
+stereo_csv = "datasets/ocsr/r3_clean/stereo_200k_white.csv"
+stereo_image_root = "datasets/ocsr/stereo_200k_white"
+stereo_repeat = 2
+extra_pubchem_csv = "datasets/ocsr/r3_clean/adjacent_ring.csv"
+extra_pubchem_repeat = 2
+write_checkpoint = true
+checkpoint_every_steps = 10000
+eval_every_steps = 1000
+
+[eval]
+released_checkpoint = "EdisonScientific/OCSRGlyph"
+out_dir = "eval_out"
+uspto_batch_size = 64

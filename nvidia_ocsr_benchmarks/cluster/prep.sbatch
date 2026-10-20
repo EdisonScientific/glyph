@@ -5,16 +5,13 @@
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=32
 #SBATCH --mem=128G
-#SBATCH --time=12:00:00
+#SBATCH --time=2-00:00:00
 set -euo pipefail
 source nvidia_ocsr_benchmarks/cluster/env.sh
 hostname; git rev-parse HEAD
 
-# Environment, OCSRGlyph's training sources and their R3-free copies, R1-R3, the two smaller MolParser variants
+# Environment, OCSRGlyph's training sources, R1-R3, then the training data of the given variants
 uv sync --locked --python 3.11 --extra ocsr --extra train
-step "$OCSR_DIR/stereo_200k_white/train.csv" .venv/bin/glyph data prepare --ocsr --allow-large
-step "$OCSR_DIR/r3_clean/manifest.json" uv run nvidia_ocsr_benchmarks/decontaminate.py
-step "$BENCH_DIR/r3/benchmark.jsonl" uv run nvidia_ocsr_benchmarks/build.py --out "$BENCH_DIR"
-for v in sft_real sft_real_wildmol; do
-  step "$OCSR_DIR/molparser_$v/manifest.json" uv run nvidia_ocsr_benchmarks/prepare_molparser_train.py --variant "$v"
-done
+.venv/bin/glyph data prepare --ocsr --allow-large
+uv run nvidia_ocsr_benchmarks/build_benchmarks.py
+uv run nvidia_ocsr_benchmarks/prepare_data.py --variants $VARIANTS
