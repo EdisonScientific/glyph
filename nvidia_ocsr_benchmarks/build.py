@@ -29,7 +29,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 UPSTREAM = HERE / "upstream"
 
-KERMT_URL = "https://raw.githubusercontent.com/NVIDIA-BioNeMo/KERMT/main/tests/data/pretrain/train.csv"
+KERMT_URL = (
+    "https://raw.githubusercontent.com/NVIDIA-BioNeMo/KERMT/main/tests/data/pretrain/train.csv"
+)
 KERMT_MD5 = "9efea4e3b78ca55d9a3458148520e026"
 
 # Checksums of the R1 directory NVIDIA shipped (ocsr_benchmark_share/r1, 2026-10-16). Images are compared
@@ -62,10 +64,27 @@ def records(root: Path) -> list[dict]:
 
 
 def build_r1(out: Path) -> None:
-    run(str(UPSTREAM / "make_r1_r2.py"), "--out", str(out), "--source", "curated",
-        "--n", "50", "--min-heavy", "5", "--max-heavy", "45", "--max-mw", "650")
-    assert sha256(out / "benchmark.jsonl") == R1_JSONL_SHA256, "R1 benchmark.jsonl differs from NVIDIA's"
-    assert pixels_digest(out) == R1_PIXELS_SHA256, "R1 images differ from NVIDIA's (RDKit/Cairo version?)"
+    run(
+        str(UPSTREAM / "make_r1_r2.py"),
+        "--out",
+        str(out),
+        "--source",
+        "curated",
+        "--n",
+        "50",
+        "--min-heavy",
+        "5",
+        "--max-heavy",
+        "45",
+        "--max-mw",
+        "650",
+    )
+    assert sha256(out / "benchmark.jsonl") == R1_JSONL_SHA256, (
+        "R1 benchmark.jsonl differs from NVIDIA's"
+    )
+    assert pixels_digest(out) == R1_PIXELS_SHA256, (
+        "R1 images differ from NVIDIA's (RDKit/Cairo version?)"
+    )
     print("r1: labels and image pixels match NVIDIA's shipped files")
 
 
@@ -76,8 +95,25 @@ def build_r2(out: Path, cache: Path) -> None:
         urllib.request.urlretrieve(KERMT_URL, csv)
     md5 = hashlib.md5(csv.read_bytes()).hexdigest()
     assert md5 == KERMT_MD5, f"KERMT train.csv md5 {md5} != {KERMT_MD5}; upstream file changed"
-    run(str(UPSTREAM / "make_r1_r2.py"), "--out", str(out), "--source", str(csv), "--n", "200",
-        "--seed", "42", "--min-heavy", "12", "--max-heavy", "50", "--min-mw", "200", "--max-mw", "700")
+    run(
+        str(UPSTREAM / "make_r1_r2.py"),
+        "--out",
+        str(out),
+        "--source",
+        str(csv),
+        "--n",
+        "200",
+        "--seed",
+        "42",
+        "--min-heavy",
+        "12",
+        "--max-heavy",
+        "50",
+        "--min-mw",
+        "200",
+        "--max-mw",
+        "700",
+    )
     got = [int(r["name"].removeprefix("src_")) for r in records(out)]
     want = json.loads((UPSTREAM / "r2_indices.json").read_text())["data_rows"]
     assert got == want, "R2 rows differ from r2_indices.json"
@@ -93,7 +129,9 @@ def build_r3(out: Path) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--out", type=Path, default=HERE / "data")
     ap.add_argument("--rounds", nargs="+", choices=["r1", "r2", "r3"], default=["r1", "r2", "r3"])
     a = ap.parse_args()

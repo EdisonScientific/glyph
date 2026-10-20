@@ -6,47 +6,47 @@
 #     "huggingface_hub",
 # ]
 # ///
-"""Write MolParser-7M real-world images as an extra OCSRGlyph training source, with R3 held out.
+"""Write MolParser-7M images as an extra OCSRGlyph training source, with R3 held out.
 
 Output is the (SMILES, file_path) CSV + image directory that ``glyph.ocsr.train --realimg_csv`` reads,
 the same format as USPTO-680K and Stereo-200K:
 
     $GLYPH_DATA_ROOT/datasets/ocsr/molparser_<variant>/{train.csv, images/, manifest.json}
 
-Variants:
-  sft_real          MolParser's hand-labelled fine-tuning split. Every molecule and image that also
-                    appears anywhere in test_simple_10k (WildMol-10k) is dropped, so R3 and the full
-                    WildMol-10k both stay clean.
-  sft_real_wildmol  sft_real plus test_simple_10k. Only R3's molecules and images are dropped.
+Variants (MolParser splits used; what is held out):
+  sft_real          sft_real; every molecule and image in WildMol-10k (test_simple_10k), so R3 and the
+                    full WildMol-10k both stay clean.
+  sft_real_wildmol  sft_real + test_simple_10k; R3's molecules and images.
+  full              sft_real + test_simple_10k + valid + pretrain_synthetic_7M; R3's molecules and images.
 
 Row filters, applied to every row: cut the extended SMILES at ``<sep>``; drop it if the core is empty,
 has ``*``, ``<`` or ``>`` (Markush), or anything follows ``<sep>`` (R-group annotations); drop it if
 RDKit cannot parse it or its canonical SMILES does not fit the 256-token decoder. Labels are RDKit
-canonical isomeric SMILES. Held-out molecules are matched without stereochemistry, so a stereo variant
-of an R3 molecule is also dropped; held-out images are matched by md5 of the image bytes.
+canonical isomeric SMILES. Hold-out matching is defined in ``holdout.py``.
 
     uv run nvidia_ocsr_benchmarks/prepare_molparser_train.py --variant sft_real
-    uv run nvidia_ocsr_benchmarks/prepare_molparser_train.py --variant sft_real_wildmol
 
 MolParser-7M is CC-BY-NC-SA-4.0 (non-commercial use only).
 """
 
 import argparse
 import csv
-import hashlib
 import json
 import os
+from collections.abc import Iterator
 from pathlib import Path
 
 import pyarrow.parquet as pq
+from holdout import MOLPARSER_REPO, MOLPARSER_REVISION, held_out, md5, r3_rows, wildmol_rows
 from huggingface_hub import snapshot_download
-from rdkit import Chem, RDLogger
+from rdkit import Chem
 
-RDLogger.DisableLog("rdApp.*")
-
-HERE = Path(__file__).resolve().parent
-REPO, REVISION = "UniParser/MolParser-7M", "f37e164f179c7cd8470fc879422c29af2c47874c"
 MAX_SMILES_CHARS = 254  # 256-token decoder minus <sos>/<eos>
+VARIANTS = {
+    "sft_real": (["sft_real"], "wildmol"),
+    "sft_real_wildmol": (["sft_real", "test_simple_10k"], "r3"),
+    "full": (["sft_real", "test_simple_10k", "valid", "pretrain_synthetic_7M"], "r3"),
+}
 
 
 def label(esmiles: str | None) -> Chem.Mol | None:
@@ -57,56 +57,60 @@ def label(esmiles: str | None) -> Chem.Mol | None:
     return Chem.MolFromSmiles(core)
 
 
-def read(snapshot: Path, split: str) -> list[tuple[int, bytes, str]]:
-    rows = []
+def read(snapshot: Path, split: str) -> Iterator[tuple[int, bytes, str]]:
+    """Stream (row, image bytes, E-SMILES) over a split's parquet files in order."""
+    i = 0
     for f in sorted((snapshot / split).glob("*.parquet")):
-        t = pq.read_table(f, columns=["image", "SMILES"]).to_pydict()
-        rows += [(len(rows) + i, img["bytes"], s) for i, (img, s) in enumerate(zip(t["image"], t["SMILES"]))]
-    return rows
-
-
-def held_out(rows: list[tuple[int, bytes, str]]) -> tuple[set[str], set[str]]:
-    """Stereo-free canonical SMILES and image md5s of ``rows``, including Markush rows' images."""
-    mols, images = set(), set()
-    for _, img, s in rows:
-        images.add(hashlib.md5(img).hexdigest())
-        core = (s or "").split("<sep>")[0].strip()
-        m = Chem.MolFromSmiles(core) if core and not any(t in core for t in "*<>") else None
-        if m is not None:
-            mols.add(Chem.MolToSmiles(m, isomericSmiles=False))
-    return mols, images
+        for batch in pq.ParquetFile(f).iter_batches(batch_size=4096, columns=["image", "SMILES"]):
+            d = batch.to_pydict()
+            for img, s in zip(d["image"], d["SMILES"], strict=False):
+                yield i, img["bytes"], s
+                i += 1
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--variant", required=True, choices=["sft_real", "sft_real_wildmol"])
-    ap.add_argument("--out", type=Path, help="default: $GLYPH_DATA_ROOT/datasets/ocsr/molparser_<variant>")
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    ap.add_argument("--variant", required=True, choices=list(VARIANTS))
+    ap.add_argument(
+        "--out", type=Path, help="default: $GLYPH_DATA_ROOT/datasets/ocsr/molparser_<variant>"
+    )
     a = ap.parse_args()
-    out = a.out or Path(os.environ.get("GLYPH_DATA_ROOT", "data")) / "datasets/ocsr" / f"molparser_{a.variant}"
+    out = (
+        a.out
+        or Path(os.environ.get("GLYPH_DATA_ROOT", "data"))
+        / "datasets/ocsr"
+        / f"molparser_{a.variant}"
+    )
 
-    snapshot = Path(snapshot_download(REPO, repo_type="dataset", revision=REVISION,
-                                      allow_patterns=["sft_real/*", "test_simple_10k/*"]))
-    wildmol = read(snapshot, "test_simple_10k")
-    r3_rows = set(json.loads((HERE / "upstream" / "r3_indices.json").read_text())["parquet_rows"])
-    r3 = [r for r in wildmol if r[0] in r3_rows]
-    assert len(r3) == 250
-
-    sources = [("sft_real", read(snapshot, "sft_real"))]
-    if a.variant == "sft_real":
-        excl_mols, excl_images = held_out(wildmol)
-    else:
-        excl_mols, excl_images = held_out(r3)
-        sources.append(("test_simple_10k", wildmol))
+    splits, holdout = VARIANTS[a.variant]
+    snapshot = Path(
+        snapshot_download(
+            MOLPARSER_REPO,
+            repo_type="dataset",
+            revision=MOLPARSER_REVISION,
+            allow_patterns=[f"{s}/*" for s in splits],
+        )
+    )
+    excl_mols, excl_images = held_out(wildmol_rows() if holdout == "wildmol" else r3_rows())
 
     (out / "images").mkdir(parents=True, exist_ok=True)
     counts: dict[str, dict[str, int]] = {}
     with (out / "train.csv").open("w", newline="") as fh:
         w = csv.writer(fh)
         w.writerow(["SMILES", "file_path"])
-        for split, rows in sources:
-            c = counts[split] = dict(rows=len(rows), markush_or_unparseable=0, too_long=0,
-                                     held_out_molecule=0, held_out_image=0, kept=0)
-            for i, img, s in rows:
+        for split in splits:
+            c = counts[split] = {
+                "rows": 0,
+                "markush_or_unparseable": 0,
+                "too_long": 0,
+                "held_out_molecule": 0,
+                "held_out_image": 0,
+                "kept": 0,
+            }
+            for i, img, s in read(snapshot, split):
+                c["rows"] += 1
                 m = label(s)
                 if m is None:
                     c["markush_or_unparseable"] += 1
@@ -118,17 +122,24 @@ def main() -> None:
                 if Chem.MolToSmiles(m, isomericSmiles=False) in excl_mols:
                     c["held_out_molecule"] += 1
                     continue
-                if hashlib.md5(img).hexdigest() in excl_images:
+                if md5(img) in excl_images:
                     c["held_out_image"] += 1
                     continue
-                rel = f"images/{split}_{i:06d}.png"
+                rel = f"images/{split}_{i:07d}.png"
                 (out / rel).write_bytes(img)
                 w.writerow([smiles, rel])
                 c["kept"] += 1
+            print(split, c, flush=True)
 
-    manifest = dict(dataset=REPO, revision=REVISION, variant=a.variant, licence="CC-BY-NC-SA-4.0",
-                    held_out="test_simple_10k" if a.variant == "sft_real" else "R3 (r3_indices.json)",
-                    counts=counts, total=sum(c["kept"] for c in counts.values()))
+    manifest = {
+        "dataset": MOLPARSER_REPO,
+        "revision": MOLPARSER_REVISION,
+        "variant": a.variant,
+        "licence": "CC-BY-NC-SA-4.0",
+        "held_out": "test_simple_10k" if holdout == "wildmol" else "R3 (r3_indices.json)",
+        "counts": counts,
+        "total": sum(c["kept"] for c in counts.values()),
+    }
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     print(json.dumps(manifest, indent=2))
 

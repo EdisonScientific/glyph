@@ -10,7 +10,9 @@ OCSRGlyph on them, and holds the experiment that retrains OCSRGlyph with MolPars
 | `build.py` | rebuilds R1-R3 and checks them against NVIDIA's files and row selections |
 | `eval_ocsrglyph.py` | runs an OCSRGlyph checkpoint on R1-R3, scored with `upstream/score.py` |
 | `prepare_molparser_train.py` | writes MolParser real-world images as an extra OCSRGlyph training source, R3 held out |
-| `cluster/` | powerline Slurm jobs: data prep, three training runs, evaluation |
+| `holdout.py` | the R3 / WildMol-10k hold-out sets shared by the dataset builders |
+| `decontaminate.py` | writes copies of OCSRGlyph's four training CSVs with R3's molecules removed |
+| `cluster/` | powerline Slurm jobs: data prep, training runs, evaluation |
 
 Nothing under `data/` is committed; R3 and the MolParser training sources are CC-BY-NC-SA-4.0.
 
@@ -37,22 +39,44 @@ MolParser-7M data. MolParser's `sft_real` split holds 91,166 hand-labelled real 
 ordinary molecules. It overlaps MolParser's own test split: 14 R3 images appear byte for byte in
 `sft_real`, and 75 of R3's 250 molecules appear in it.
 
-Three runs, everything else in the recipe fixed (100k steps, effective batch 256, 8 GPUs):
+Everything else in the recipe is fixed (100k steps, effective batch 256, 8 GPUs). Each run adds one MolParser
+source at repeat 1 through the trainer's existing `--realimg_csv` option, which `scripts/train_ocsrglyph.sh`
+passes only when `REALIMG_CSV` is set:
 
-| run | extra source | rows | held out |
+| run | extra MolParser source | rows | held out |
 |---|---|---|---|
 | `control` | none (published recipe) | 0 | - |
 | `sft_real` | `sft_real` | 39,998 | every molecule and image in `test_simple_10k` |
 | `sft_real_wildmol` | `sft_real` + `test_simple_10k` | 50,992 | R3's molecules and images |
+| `full` | `sft_real` + `test_simple_10k` + `valid` + `pretrain_synthetic_7M` | - | R3's molecules and images |
 
-Held-out molecules are matched without stereochemistry, images by md5. A separate check of both sources
-against R3 found no shared molecules, no identical images and no perceptual-hash near-duplicates.
+Held-out molecules are matched without stereochemistry, images by md5 (`holdout.py`). A separate check of the
+first two sources against R3 found no shared molecules, no identical images and no perceptual-hash
+near-duplicates.
 
-The extra source is wired through the trainer's existing `--realimg_csv` option; `scripts/train_ocsrglyph.sh`
-passes it only when `REALIMG_CSV` is set. On powerline, from a checkout of this branch:
+**Round 1** (commit `3c76925`, checkpoints `ocsrglyph-r3-<run>`, scores `eval_out/<run>/`) trained the first
+three runs on the original four sources, which share 15 of R3's 250 molecules (PubChem-1M 8, USPTO-680K 7,
+Stereo-200K 4). Scores on the other 235 R3 molecules matched the full-set scores, so the overlap did not drive
+the results:
 
-    bash nvidia_ocsr_benchmarks/cluster/submit.sh
+| run | R1 | R2 | R3 exact / graph | USPTO-5719 A / C |
+|---|---|---|---|---|
+| released | 1.000 | 0.905 | 0.524 / 0.592 | 93.76 / 96.15 |
+| `control` | 0.980 | 0.935 | 0.340 / 0.380 | 93.08 / 95.59 |
+| `sft_real` | 1.000 | 0.965 | 0.800 / 0.892 | 93.53 / 95.96 |
+| `sft_real_wildmol` | 0.980 | 0.970 | 0.796 / 0.888 | 93.57 / 95.75 |
 
-This submits data prep, then the three training runs (one node each) and an eval job after each, plus an
-eval of the released weights. Outputs land under `$GLYPH_DATA_ROOT` (default `/data/abou/glyph/ocsr-r3`):
-checkpoints in `checkpoints/ocsr/ocsrglyph-r3-<run>/`, scores in `eval_out/<run>/`, logs in `logs/`.
+**Round 2** (current scripts) removes those molecules: `decontaminate.py` writes R3-free copies of the four
+original CSVs under `datasets/ocsr/r3_clean/`, and every training run reads them, so no run sees an R3 molecule.
+
+## Running on powerline
+
+From a checkout of this branch:
+
+    bash nvidia_ocsr_benchmarks/cluster/submit.sh                      # all four runs
+    bash nvidia_ocsr_benchmarks/cluster/submit.sh control sft_real     # a subset
+
+This submits data prep (finished steps are skipped), then one training run per node with an eval job after
+each; `full` also waits on `prep_full.sbatch`, which downloads `pretrain_synthetic_7M` (~122 GB). Outputs land
+under `$GLYPH_DATA_ROOT` (default `/data/abou/glyph/ocsr-r3`): checkpoints in
+`checkpoints/ocsr/ocsrglyph-r3clean-<run>/`, scores in `eval_out/ocsrglyph-r3clean-<run>/`, logs in `logs/`.

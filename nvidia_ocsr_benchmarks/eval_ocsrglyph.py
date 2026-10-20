@@ -31,7 +31,9 @@ def pad_square(img: Image.Image) -> Image.Image:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--data", type=Path, default=HERE / "data")
     ap.add_argument("--rounds", nargs="+", choices=["r1", "r2", "r3"], default=["r1", "r2", "r3"])
     ap.add_argument("--checkpoint", default="EdisonScientific/OCSRGlyph")
@@ -52,12 +54,28 @@ def main() -> None:
         images = [Image.open(root / r["image_path"]).convert("RGB") for r in recs]
         if a.pad_square:
             images = [pad_square(im) for im in images]
-        smiles = predictor.predict_batch(images, batch_size=a.batch_size, postprocess=not a.no_postprocess)
+        smiles = predictor.predict_batch(
+            images, batch_size=a.batch_size, postprocess=not a.no_postprocess
+        )
         out = a.data / "preds" / f"{a.name}_{rnd}_{variant}.jsonl"
-        out.write_text("".join(json.dumps({"id": r["id"], "smiles": s}) + "\n" for r, s in zip(recs, smiles)))
+        out.write_text(
+            "".join(
+                json.dumps({"id": r["id"], "smiles": s}) + "\n"
+                for r, s in zip(recs, smiles, strict=False)
+            )
+        )
         print(f"{a.name} {rnd} [{variant}] ", end="", flush=True)
-        subprocess.run([sys.executable, str(HERE / "upstream" / "score.py"), "--bench", str(bench), "--pred", str(out)],
-                       check=True)
+        subprocess.run(
+            [
+                sys.executable,
+                str(HERE / "upstream" / "score.py"),
+                "--bench",
+                str(bench),
+                "--pred",
+                str(out),
+            ],
+            check=True,
+        )
 
 
 if __name__ == "__main__":
